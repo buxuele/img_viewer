@@ -193,27 +193,81 @@ final class AppModel: ObservableObject {
     }
 
     func openImage(_ url: URL) {
-        let parent = url.deletingLastPathComponent()
-        let target = url.standardizedFileURL
-        if let items = try? ImageLibrary.scan(folder: parent, rotations: store.allRotations),
-           let position = items.firstIndex(where: { $0.url == target }) {
-            images = items
-            folder = parent
-            index = position
-            beginAccess(parent)
-            bookmarks.save(parent)
-            if settings.rememberRecent {
-                store.remember(folder: parent)
-                refreshRecent()
-            }
-            startWatching(parent)
-        } else {
-            images = [ImageItem(url: target, rotation: store.rotation(for: target))]
-            folder = parent
-            index = 0
-            beginAccess(target)
-            watcher.stop()
+        if loadImageFromKnownFolder(url) {
+            return
         }
+        DispatchQueue.main.async { [weak self] in
+            self?.askForFolderAccess(around: url)
+        }
+    }
+
+    private func loadImageFromKnownFolder(_ url: URL) -> Bool {
+        let parent = url.deletingLastPathComponent()
+        let folderURL = (bookmarks.resolve(parent.path) ?? parent).standardizedFileURL
+        beginAccess(folderURL)
+        guard let items = try? ImageLibrary.scan(folder: folderURL, rotations: store.allRotations),
+              let position = items.firstIndex(where: { $0.url == url.standardizedFileURL }) else {
+            return false
+        }
+        bookmarks.save(folderURL)
+        apply(items: items, folder: folderURL, index: position)
+        return true
+    }
+
+    private func askForFolderAccess(around url: URL) {
+        let alert = NSAlert()
+        alert.messageText = "允许访问这个文件夹？"
+        alert.informativeText = "macOS 只授权了这一张图片。允许访问它所在的文件夹，才能用左右方向键浏览同目录的其他图片。只需授权一次。"
+        alert.addButton(withTitle: "允许访问文件夹")
+        alert.addButton(withTitle: "只打开这一张")
+        guard alert.runModal() == .alertFirstButtonReturn else {
+            loadSingle(url)
+            return
+        }
+
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "允许访问"
+        panel.message = "选择包含这张图片的文件夹，授权会保存下来"
+        panel.directoryURL = url.deletingLastPathComponent()
+        guard panel.runModal() == .OK, let chosen = panel.url else {
+            loadSingle(url)
+            return
+        }
+
+        let folderURL = chosen.standardizedFileURL
+        bookmarks.save(folderURL)
+        beginAccess(folderURL)
+        guard let items = try? ImageLibrary.scan(folder: folderURL, rotations: store.allRotations),
+              !items.isEmpty else {
+            loadSingle(url)
+            return
+        }
+        let position = items.firstIndex(where: { $0.url == url.standardizedFileURL }) ?? 0
+        apply(items: items, folder: folderURL, index: position)
+    }
+
+    private func loadSingle(_ url: URL) {
+        let target = url.standardizedFileURL
+        images = [ImageItem(url: target, rotation: store.rotation(for: target))]
+        folder = target.deletingLastPathComponent()
+        index = 0
+        beginAccess(target)
+        watcher.stop()
+        loadCurrent(fit: settings.fitOnOpen)
+    }
+
+    private func apply(items: [ImageItem], folder folderURL: URL, index position: Int) {
+        images = items
+        folder = folderURL
+        index = position
+        if settings.rememberRecent {
+            store.remember(folder: folderURL)
+            refreshRecent()
+        }
+        startWatching(folderURL)
         loadCurrent(fit: settings.fitOnOpen)
     }
 
